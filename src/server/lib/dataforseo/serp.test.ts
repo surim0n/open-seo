@@ -5,6 +5,7 @@ vi.mock("@/server/lib/runtime-env", () => ({
 }));
 
 import {
+  fetchRankCheckSerp,
   fetchRankCheckTaskResult,
   postRankCheckTasks,
 } from "@/server/lib/dataforseo/serp";
@@ -71,18 +72,36 @@ describe("rank check task queue", () => {
       ),
     ).toEqual(["https://api.dataforseo.com/v3/serp/google/organic/task_post"]);
 
-    // Every posted task asks DataForSEO to stop crawling at the target's
-    // organic listing — that is what cuts the actual crawl cost for ranking
-    // domains without false "not ranking" stops on sitelinks/PAA mentions.
-    const stopCrawl = {
-      stop_crawl_on_match: [
-        { match_value: "example.com", match_type: "with_subdomains" },
-      ],
-      find_targets_in: ["organic"],
-    };
-    expect(
-      parseDataforseoRequestBody(fetchMock.mock.calls[0]?.[1]),
-    ).toMatchObject([stopCrawl, stopCrawl, stopCrawl]);
+    const requests = parseDataforseoRequestBody(fetchMock.mock.calls[0]?.[1]);
+    expect(requests).toEqual([
+      {
+        keyword: "alpha",
+        location_code: 2840,
+        language_code: "en",
+        device: "desktop",
+        os: "windows",
+        depth: 20,
+        tag: "kw-1:desktop",
+      },
+      {
+        keyword: "alpha",
+        location_code: 2840,
+        language_code: "en",
+        device: "mobile",
+        os: "android",
+        depth: 20,
+        tag: "kw-1:mobile",
+      },
+      {
+        keyword: "beta",
+        location_code: 2840,
+        language_code: "en",
+        device: "desktop",
+        os: "windows",
+        depth: 20,
+        tag: "kw-2:desktop",
+      },
+    ]);
     expect(result.data).toEqual([
       {
         keyword: "alpha",
@@ -173,5 +192,66 @@ describe("rank check task queue", () => {
         serpFeatures: ["organic"],
       },
     });
+  });
+});
+
+describe("live Google rank request compatibility", () => {
+  it("sends supported fields and matches the target's organic result", async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
+      Response.json({
+        status_code: 20000,
+        tasks: [
+          {
+            status_code: 20000,
+            cost: 0.002,
+            path: ["v3", "serp", "google", "organic", "live", "advanced"],
+            result: [
+              {
+                items: [
+                  {
+                    type: "paid",
+                    domain: "example.com",
+                    rank_group: 1,
+                    url: "https://example.com/ad",
+                  },
+                  { type: "organic", domain: "notexample.com", rank_group: 2 },
+                  {
+                    type: "organic",
+                    domain: "www.example.com",
+                    rank_group: 3,
+                    rank_absolute: 5,
+                    url: "https://www.example.com/page",
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const result = await fetchRankCheckSerp({
+      keyword: "alpha",
+      keywordId: "kw-1",
+      locationCode: 2840,
+      locationName: "Toronto,Ontario,Canada",
+      languageCode: "en",
+      device: "mobile",
+      targetDomain: "example.com",
+      depth: 1000,
+    });
+    expect(parseDataforseoRequestBody(fetchMock.mock.calls[0]?.[1])).toEqual([
+      {
+        keyword: "alpha",
+        location_name: "Toronto,Ontario,Canada",
+        language_code: "en",
+        device: "mobile",
+        os: "android",
+        depth: 100,
+      },
+    ]);
+    expect(result.data.position).toBe(3);
+    expect(result.data.url).toBe("https://www.example.com/page");
+    expect(result.billing.costUsd).toBe(0.002);
   });
 });
